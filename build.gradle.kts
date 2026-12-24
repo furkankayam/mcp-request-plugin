@@ -59,6 +59,8 @@ intellijPlatform {
 
 tasks.test {
     testLogging.exceptionFormat = TestExceptionFormat.FULL
+    // On macOS Java would pick Aqua, which the IDE never uses and whose combo boxes fail with the IDE's editors.
+    systemProperty("swing.defaultlaf", "javax.swing.plaf.metal.MetalLookAndFeel")
     // IDE tests share one sandbox, and two at once corrupt its index. So only one such class may run in parallel with the rest.
     // ./gradlew test --tests '*ScreenshotTest' -Pscreenshots redraws the pictures used in the README.
     if (providers.gradleProperty("screenshots").isPresent) {
