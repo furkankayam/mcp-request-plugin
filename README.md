@@ -10,6 +10,7 @@
 ![MCP 2026-07-28 and legacy](https://img.shields.io/badge/MCP-2026--07--28%20%2B%20legacy-6B57FF)
 ![Kotlin 2.2](https://img.shields.io/badge/Kotlin-2.2-7F52FF)
 ![Version 0.1.0](https://img.shields.io/badge/version-0.1.0-2E7D32)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-D22128)](LICENSE)
 
 [About](#about) · [Tour](#tour) · [Features](#features) · [Install](#install) · [Quick start](#quick-start) · [Development](#development)
 
@@ -208,6 +209,10 @@ src/main/kotlin/io/github/furkankayam/mcprequest
 ├── store   Saved requests, folders, environments and the password store
 └── ui      Tool window, forms and dialogs
 ```
+
+## License
+
+Copyright 2026 furkankayam. Licensed under the [Apache License 2.0](LICENSE).
 
 ---
 
