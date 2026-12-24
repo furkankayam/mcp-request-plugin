@@ -28,6 +28,10 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ProxySelector
+import java.net.ServerSocket
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
@@ -132,6 +136,57 @@ class McpSessionTest {
             assertNull(headers["mcp-method"])
         }
         assertTrue("DELETE" in server.httpMethods)
+    }
+
+    @Test(timeout = 20_000)
+    fun `an http server that ignores the probe is still reached`(): Unit =
+        FakeHttpServer(stateless = false, mute = setOf("server/discover")).use { server ->
+            McpSession(http(server), launcher, RecordingListener(), probeTimeoutMs = 300).use { session ->
+                session.connect()
+                assertFalse(session.isStateless)
+                assertEquals(6, session.listTools().size)
+            }
+        }
+
+    @Test(timeout = 20_000)
+    fun `an http server that never confirms a notification is still reached`(): Unit =
+        FakeHttpServer(stateless = false, mute = setOf("notifications/initialized")).use { server ->
+            McpSession(http(server), launcher, RecordingListener(), probeTimeoutMs = 300).use { session ->
+                session.connect()
+                assertEquals(6, session.listTools().size)
+            }
+        }
+
+    @Test(timeout = 20_000)
+    fun `an http server that drops the probe is still reached`(): Unit =
+        FakeHttpServer(stateless = false, dropped = setOf("server/discover")).use { server ->
+            McpSession(http(server), launcher, RecordingListener()).use { session ->
+                session.connect()
+                assertEquals(6, session.listTools().size)
+            }
+        }
+
+    @Test(timeout = 20_000)
+    fun `an unreachable server is explained together with the proxy`() {
+        val before = ProxySelector.getDefault()
+        ServerSocket(0, 5, InetAddress.getLoopbackAddress()).use { silentProxy ->
+            ProxySelector.setDefault(ProxySelector.of(InetSocketAddress(silentProxy.inetAddress, silentProxy.localPort)))
+            try {
+                val config = ServerConfig(TransportType.HTTP, url = "http://mcp.invalid/mcp", requestTimeoutMs = 300)
+                val error = assertThrows(McpTimeoutException::class.java) {
+                    McpSession(config, launcher, RecordingListener(), probeTimeoutMs = 300).use { it.connect() }
+                }
+                assertTrue(error.message, "initialize" in error.message!! && ":${silentProxy.localPort}" in error.message!!)
+            } finally {
+                ProxySelector.setDefault(before)
+            }
+        }
+        FakeHttpServer(stateless = false, dropped = setOf("server/discover", "initialize")).use { server ->
+            val error = assertThrows(McpException::class.java) {
+                McpSession(http(server), launcher, RecordingListener()).use { it.connect() }
+            }
+            assertTrue(error.message, "closed before the server answered" in error.message!! && "without a proxy" in error.message!!)
+        }
     }
 
     @Test

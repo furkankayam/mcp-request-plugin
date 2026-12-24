@@ -4,11 +4,17 @@ import com.google.gson.JsonObject
 import java.io.IOException
 import java.io.InputStream
 import java.net.ConnectException
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ProxySelector
 import java.net.Socket
 import java.net.URI
 import java.net.http.HttpClient
+import java.net.http.HttpConnectTimeoutException
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.net.http.HttpTimeoutException
+import java.nio.channels.UnresolvedAddressException
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.time.Duration
@@ -17,6 +23,7 @@ import java.util.concurrent.CompletionException
 import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLEngine
+import javax.net.ssl.SSLException
 import javax.net.ssl.X509ExtendedTrustManager
 
 /** Streamable HTTP. Handles both the sessionful (legacy) and the stateless flavour. */
@@ -24,6 +31,7 @@ class HttpTransport(
     private val config: ServerConfig,
     sslContext: SSLContext?,
     private val handler: TransportHandler,
+    private val sendTimeoutMs: Long = 10_000,
 ) : Transport {
     private val endpoint: URI = parseHttpUri(config.url)
     private val executor = daemonExecutor("mcp-http")
@@ -40,6 +48,22 @@ class HttpTransport(
     @Volatile
     private var lastHeaders: Map<String, String> = emptyMap()
 
+    /** The proxy the IDE's settings choose for this server. */
+    private val proxy: String? = runCatching {
+        ProxySelector.getDefault()?.select(endpoint)?.firstOrNull()?.takeIf { it.type() != Proxy.Type.DIRECT }?.address()
+    }.getOrNull()?.let { if (it is InetSocketAddress) "${it.hostString}:${it.port}" else it.toString() }
+
+    /** Tells which way requests go, as that is the usual reason why a healthy server cannot be reached. */
+    val routeHint: String = if (proxy != null) {
+        "The request went through the proxy $proxy from the IDE's settings. If the server is on your internal network, " +
+            "add its host to \"No proxy for\" in Settings > Appearance & Behavior > System Settings > HTTP Proxy."
+    } else "The IDE connected directly, without a proxy. Check the URL and that you are on the right network or VPN."
+
+    init {
+        handler.onLog(LogLevel.INFO, "Connecting to ${endpoint.scheme}://${endpoint.authority} " +
+            if (proxy != null) "through the proxy $proxy" else "without a proxy")
+    }
+
     private fun builder(headers: Map<String, String>): HttpRequest.Builder {
         val builder = HttpRequest.newBuilder(endpoint)
         for ((name, value) in config.headers) {
@@ -54,17 +78,16 @@ class HttpTransport(
         return builder
     }
 
-    private fun post(message: JsonObject, headers: Map<String, String>): HttpRequest = builder(headers)
+    private fun post(message: JsonObject, headers: Map<String, String>): HttpRequest.Builder = builder(headers)
         .setHeader("Content-Type", "application/json")
         .setHeader("Accept", "application/json, text/event-stream")
         .POST(HttpRequest.BodyPublishers.ofString(Json.compact.toJson(message)))
-        .build()
 
     override fun request(message: JsonObject, headers: Map<String, String>): CompletableFuture<JsonObject> {
         lastHeaders = headers
         val result = CompletableFuture<JsonObject>()
         val request = try {
-            post(message, headers)
+            post(message, headers).build()
         } catch (e: McpException) {
             return CompletableFuture.failedFuture(e)
         }
@@ -139,12 +162,16 @@ class HttpTransport(
     }
 
     override fun send(message: JsonObject, headers: Map<String, String>) {
-        val request = post(message, headers)
+        // Nothing useful comes back, so a server that never confirms must not block the caller.
+        val request = post(message, headers).timeout(Duration.ofMillis(sendTimeoutMs)).build()
         handler.onTraffic(true, message)
         try {
             val response = client.send(request, HttpResponse.BodyHandlers.ofInputStream())
             checkStatus(response)
             response.body().close()
+        } catch (e: HttpTimeoutException) {
+            throw if (e is HttpConnectTimeoutException) translate(e)
+            else McpTimeoutException(message.str("method") ?: "the answer", sendTimeoutMs)
         } catch (e: IOException) {
             throw translate(e)
         }
@@ -221,11 +248,19 @@ class HttpTransport(
         return when {
             cause is McpException -> cause
             closed -> ConnectionClosedException("Disconnected")
-            cause is ConnectException -> McpException("Cannot connect to ${endpoint.scheme}://${endpoint.authority}", cause)
-            cause is IOException -> McpException(cause.message ?: cause.javaClass.simpleName, cause)
+            cause is HttpConnectTimeoutException -> unreachable("no answer within ${CONNECT_TIMEOUT.seconds} seconds", cause)
+            cause is ConnectException && generateSequence<Throwable>(cause) { it.cause }.any { it is UnresolvedAddressException } ->
+                unreachable("the host name cannot be found", cause)
+            cause is ConnectException -> unreachable(cause.message ?: "the connection was refused", cause)
+            cause is SSLException -> McpException(cause.message ?: "SSL error", cause)
+            cause is IOException -> ConnectionClosedException(
+                "The connection was closed before the server answered (${cause.message ?: cause.javaClass.simpleName})\n\n$routeHint", cause)
             else -> cause
         }
     }
+
+    private fun unreachable(reason: String, cause: Throwable) =
+        McpException("Cannot connect to ${endpoint.scheme}://${endpoint.authority}: $reason\n\n$routeHint", cause)
 
     override fun close() {
         if (closed) return
@@ -284,10 +319,12 @@ internal fun parseHttpUri(url: String): URI {
     return uri
 }
 
+private val CONNECT_TIMEOUT: Duration = Duration.ofSeconds(10)
+
 internal fun newHttpClient(strictSsl: Boolean, sslContext: SSLContext?, followRedirects: Boolean = false): HttpClient {
     val builder = HttpClient.newBuilder()
         .version(HttpClient.Version.HTTP_1_1)
-        .connectTimeout(Duration.ofSeconds(30))
+        .connectTimeout(CONNECT_TIMEOUT)
         .followRedirects(if (followRedirects) HttpClient.Redirect.NORMAL else HttpClient.Redirect.NEVER)
     if (!strictSsl) {
         builder.sslContext(SSLContext.getInstance("TLS").apply { init(null, arrayOf(TrustEverything), SecureRandom()) })

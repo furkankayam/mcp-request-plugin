@@ -814,7 +814,11 @@ class RequestPanel(private val project: Project) : JPanel(BorderLayout()), Dispo
             val what = message.str("method") ?: if (message.has("error")) "error" else "result"
             val title = if (id == null) what else "$what  #$id"
             val text = Json.pretty(message)
-            ui { response.console.add(if (outgoing) AllIcons.General.ArrowUp else AllIcons.General.ArrowDown, title, text) }
+            ui {
+                response.console.add(if (outgoing) AllIcons.General.ArrowUp else AllIcons.General.ArrowDown, title, text)
+                // Shows what a slow connection is waiting for.
+                if (outgoing && state == State.CONNECTING && this@RequestPanel.session === session) setStatus("Connecting… ($what)")
+            }
         }
 
         override fun onLog(level: LogLevel, text: String) = log(level, text)

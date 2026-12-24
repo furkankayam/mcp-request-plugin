@@ -1,3 +1,4 @@
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
 
 plugins {
@@ -57,6 +58,7 @@ intellijPlatform {
 }
 
 tasks.test {
+    testLogging.exceptionFormat = TestExceptionFormat.FULL
     // IDE tests share one sandbox, and two at once corrupt its index. So only one such class may run in parallel with the rest.
     // ./gradlew test --tests '*ScreenshotTest' -Pscreenshots redraws the pictures used in the README.
     if (providers.gradleProperty("screenshots").isPresent) {

@@ -42,7 +42,8 @@ class McpSession(
     private val launcher: ProcessLauncher,
     private val listener: McpListener,
     private val sslContext: SSLContext? = null,
-    private val probeTimeoutMs: Long = 10_000,
+    /** How long the server may stay silent where the protocol can go on without its answer. */
+    private val probeTimeoutMs: Long = if (config.transport == TransportType.HTTP) 15_000 else 10_000,
 ) : AutoCloseable {
     private val nextId = AtomicLong(1)
     private val executor = daemonExecutor("mcp-session")
@@ -96,7 +97,7 @@ class McpSession(
     private fun openTransport() {
         val handler = Handler()
         val created = when (config.transport) {
-            TransportType.HTTP -> HttpTransport(config, sslContext, handler)
+            TransportType.HTTP -> HttpTransport(config, sslContext, handler, sendTimeoutMs = probeTimeoutMs)
             TransportType.STDIO -> {
                 if (config.command.isEmpty()) throw McpException("Enter the command that starts the server")
                 listener.onLog(LogLevel.INFO, "Starting ${config.command.first()}")
@@ -122,25 +123,13 @@ class McpSession(
         val (message, probe) = discover()
         var lateProbe: CompletableFuture<JsonObject>? = null
         try {
-            val response = if (config.transport == TransportType.STDIO) {
-                // Some legacy servers ignore requests that arrive before initialize, so do not wait forever.
-                cancel.attach(probe)
-                try {
-                    probe.get(probeTimeoutMs, TimeUnit.MILLISECONDS)
-                } catch (_: TimeoutException) {
-                    lateProbe = probe
-                    null
-                } catch (e: ExecutionException) {
-                    throw e.cause ?: e
-                } catch (_: CancellationException) {
-                    throw McpCancelledException()
-                }
-            } else {
-                await(probe, message, handshakeTimeout(), cancel)
-            }
-            if (response != null && acceptDiscovery(response)) return
+            // Some legacy servers ignore requests that arrive before initialize, so do not wait forever.
+            cancel.attach(probe)
+            if (!finishes(probe, probeTimeoutMs)) lateProbe = probe
+            else if (acceptDiscovery(await(probe, message, 0, cancel))) return
         } catch (e: ConnectionClosedException) {
-            if (closed) throw e
+            // The server, or a gateway in front of it, may drop what it does not understand.
+            if (closed || cancel.isCancelled) throw e
             restart()
         } catch (e: HttpStatusException) {
             if (e.status == 401 || e.status == 403) throw e
@@ -154,6 +143,19 @@ class McpSession(
             restart()
             initialize(cancel, null)
         }
+        // Over HTTP this frees the connection that still waits for the probe's answer.
+        if (config.transport == TransportType.HTTP) lateProbe?.cancel(true)
+    }
+
+    private fun finishes(future: CompletableFuture<*>, timeoutMs: Long): Boolean = try {
+        future.get(timeoutMs, TimeUnit.MILLISECONDS)
+        true
+    } catch (_: TimeoutException) {
+        false
+    } catch (_: ExecutionException) {
+        true
+    } catch (_: CancellationException) {
+        true
     }
 
     /** A few legacy servers quit on an unexpected first message. This gives them a clean start. */
@@ -212,7 +214,11 @@ class McpSession(
         capabilities = result.obj("capabilities") ?: JsonObject()
         serverInfo = result.obj("serverInfo") ?: JsonObject()
         instructions = result.str("instructions")
-        notify("notifications/initialized", null)
+        try {
+            notify("notifications/initialized", null)
+        } catch (e: McpTimeoutException) {
+            listener.onLog(LogLevel.WARNING, "${e.message}. Going on without it.")
+        }
         (transport as? HttpTransport)?.openLegacyStream(legacyHeaders())
         val level = config.logLevel
         if (level != null && capabilities.has("logging")) {
@@ -220,7 +226,12 @@ class McpSession(
         }
     }
 
-    private fun handshakeTimeout() = if (config.requestTimeoutMs > 0) config.requestTimeoutMs else 120_000
+    /** Also applies without a timeout in the settings. Starting a process may include downloading the server. */
+    private fun handshakeTimeout() = when {
+        config.requestTimeoutMs > 0 -> config.requestTimeoutMs
+        config.transport == TransportType.HTTP -> 30_000
+        else -> 120_000
+    }
 
     // endregion
     // region Server features
@@ -261,7 +272,7 @@ class McpSession(
         do {
             val params = JsonObject()
             cursor?.let { params.addProperty("cursor", it) }
-            val response = call(method, params, cancel, config.requestTimeoutMs)
+            val response = call(method, params, cancel, handshakeTimeout())
             val result = response.obj("result") ?: throw McpException("$method failed: ${describeError(response)}")
             items += result.arr(field)?.objects().orEmpty()
             cursor = result.str("nextCursor")
@@ -396,7 +407,8 @@ class McpSession(
         } catch (_: TimeoutException) {
             future.cancel(true)
             cancelOnServer(message)
-            throw McpTimeoutException(timeoutMs)
+            val hint = if (connected) null else (transport as? HttpTransport)?.routeHint
+            throw McpTimeoutException(message.str("method").orEmpty(), timeoutMs, hint)
         } catch (_: CancellationException) {
             cancelOnServer(message)
             throw McpCancelledException()

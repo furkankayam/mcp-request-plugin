@@ -106,8 +106,14 @@ class FakeLogic(private val stateless: Boolean) {
     }
 }
 
-/** The fake server behind Streamable HTTP, optionally protected by OAuth. */
-class FakeHttpServer(private val stateless: Boolean, private val oauth: Boolean = false) : AutoCloseable {
+/** The fake server behind Streamable HTTP, optionally protected by OAuth. It never answers the [mute] methods and
+ * closes the connection on the [dropped] ones. */
+class FakeHttpServer(
+    private val stateless: Boolean,
+    private val oauth: Boolean = false,
+    private val mute: Set<String> = emptySet(),
+    private val dropped: Set<String> = emptySet(),
+) : AutoCloseable {
     private val logic = FakeLogic(stateless)
     private val waiting = ConcurrentHashMap<String, CompletableFuture<JsonObject>>()
     private val executor = Executors.newCachedThreadPool { Thread(it).apply { isDaemon = true } }
@@ -141,6 +147,8 @@ class FakeHttpServer(private val stateless: Boolean, private val oauth: Boolean 
         val headers = exchange.requestHeaders.entries.associate { it.key.lowercase() to it.value.first() }
         requests += headers to message
         val method = message.str("method")
+        if (method in mute) return
+        if (method in dropped) return exchange.close()
         if (!stateless) {
             // What the official legacy SDKs do with a request that has no session.
             if (method != "initialize" && headers["mcp-session-id"] != "s1") return reply(exchange, 400, "Bad Request: no session")

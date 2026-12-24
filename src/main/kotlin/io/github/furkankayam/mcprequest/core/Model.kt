@@ -51,8 +51,9 @@ interface McpListener {
 
 open class McpException(message: String, cause: Throwable? = null) : Exception(message, cause)
 class McpCancelledException : McpException("Cancelled")
-class McpTimeoutException(ms: Long) : McpException("No response within $ms ms")
-class ConnectionClosedException(message: String) : McpException(message)
+class McpTimeoutException(method: String, ms: Long, hint: String? = null) : McpException(
+    "No response to $method within " + (if (ms % 1000 == 0L) "${ms / 1000} seconds" else "$ms ms") + hint?.let { "\n\n$it" }.orEmpty())
+class ConnectionClosedException(message: String, cause: Throwable? = null) : McpException(message, cause)
 class RequestDeclinedException(message: String) : McpException(message)
 
 class HttpStatusException(val status: Int, body: String, val wwwAuthenticate: List<String>, detail: String? = null) :
