@@ -1,0 +1,43 @@
+<idea-plugin>
+    <id>io.github.furkankayam.mcp-request</id>
+    <name>MCP Request</name>
+    <vendor url="https://github.com/furkankayam">furkankayam</vendor>
+    <description><![CDATA[
+    <p><b>Connect to any Model Context Protocol (MCP) server from your IDE, run its tools by hand, and see exactly what
+    goes over the wire.</b></p>
+    <p>MCP servers give AI models tools, resources and prompts. While you build one, the model is a poor debugger: it picks
+    the tool itself and hides the raw messages. MCP Request puts you in the model's seat. Enter a URL or a start command,
+    browse what the server offers, and call it with arguments you choose.</p>
+    <h3>Features</h3>
+    <ul>
+      <li><b>Any server:</b> Streamable HTTP and STDIO, with the stateless 2026-07-28 protocol and the legacy versions detected automatically</li>
+      <li><b>Forms or JSON:</b> argument forms generated from each tool's schema, kept in sync with the JSON message</li>
+      <li><b>Full visibility:</b> formatted responses, live notifications and a console with every message</li>
+      <li><b>Authorization:</b> Bearer, Basic, API key and OAuth 2.1 with automatic discovery and token refresh</li>
+      <li><b>Server questions:</b> answer elicitation and sampling requests yourself, and choose which roots to share</li>
+      <li><b>Fits your IDE:</b> follows light and dark themes and adapts to the size of the tool window</li>
+      <li><b>Environments:</b> switch between sets of <code>{{variables}}</code>, such as development and production, with one click</li>
+      <li><b>Saved requests:</b> kept in nested folders, plus import of <code>mcpServers</code> JSON</li>
+    </ul>
+    <h3>Getting started</h3>
+    <ol>
+      <li>Open the <b>MCP Request</b> tool window on the right side of the IDE.</li>
+      <li>Choose HTTP or STDIO and enter the server's URL or command.</li>
+      <li>Click <b>Load Capabilities</b>, select a tool, resource or prompt, and click <b>Run</b>.</li>
+    </ol>
+    <p>Headers, environment variables, authorization details and variable values are kept in the IDE's password store.</p>
+    ]]></description>
+    <change-notes><![CDATA[<ul><li>0.1.0: Initial release.</li></ul>]]></change-notes>
+    <depends>com.intellij.modules.platform</depends>
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow id="MCP Request"
+                    anchor="right"
+                    icon="/icons/mcpRequest.svg"
+                    factoryClass="io.github.furkankayam.mcprequest.ui.McpToolWindowFactory"/>
+        <toolWindow id="MCP Saved Requests"
+                    anchor="left"
+                    secondary="true"
+                    icon="/icons/mcpSaved.svg"
+                    factoryClass="io.github.furkankayam.mcprequest.ui.SavedRequestsToolWindowFactory"/>
+    </extensions>
+</idea-plugin>
